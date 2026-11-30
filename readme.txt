@@ -1,7 +1,7 @@
 ﻿=== PayDo Official ===
 Tags: credit cards, payment methods, paydo, payment gateway
-Version: 2.5.2
-Stable tag: 2.5.2
+Version: 2.5.3
+Stable tag: 2.5.3
 Requires at least: 6.3
 Tested up to: 7.1.3
 Requires PHP: 7.4
@@ -135,6 +135,9 @@ Use below parameters to configure your PayDo project:
 * Fixed: Orders remaining pending when PayDo updates the transaction shortly after the IPN callback
 * Fixed: Broken PayDo logo caused by treating the PNG asset as a text file
 * Security: Invoice ID, transaction ID, order ID, amount, and currency must all match before payment completion
+
+= 2.5.3 =
+* Security: Added verification for payment return requests.
 
 = 2.5.2 = (October 8, 2026)
 

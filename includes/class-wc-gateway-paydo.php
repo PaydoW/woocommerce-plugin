@@ -236,6 +236,7 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 		}
 
 		if (is_string($value)) {
+			$value = preg_replace('/([?&]paydoToken=)[^&#\s]+/i', '$1[REDACTED]', $value);
 			$value = preg_replace('/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', '[REDACTED_EMAIL]', $value);
 			if (strlen($value) > 4000) {
 				$value = substr($value, 0, 4000) . '...[TRUNCATED]';
@@ -280,9 +281,10 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 			return;
 		}
 
+		$method = $this->selected_invoice_method($order);
 		$invoice_id = trim((string) $order->get_meta(PAYDO_INVITATE_RESPONSE));
 
-		if ($invoice_id !== '') {
+		if ($invoice_id !== '' && $this->invoice_uses_method($order, $invoice_id, $method)) {
 			$this->log_event('info', 'receipt.reusing_invoice', [
 				'order_id' => $order->get_id(),
 				'invoice_id' => $invoice_id,
@@ -295,6 +297,40 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 
 		echo '<p>Thank you for your order, please click the button below to pay</p>';
 		echo $this->generate_form($order_id);
+	}
+
+	private function selected_invoice_method($order)
+	{
+		return $this->methods_mode ? (int) $order->get_meta('_paydo_method') : 0;
+	}
+
+	private function invoice_method_key($invoice_id)
+	{
+		return '_paydo_invoice_method_' . hash('sha256', $invoice_id);
+	}
+
+	private function invoice_uses_method($order, $invoice_id, $method)
+	{
+		$key = $this->invoice_method_key($invoice_id);
+		if ($order->meta_exists($key)) {
+			return (int) $order->get_meta($key) === $method;
+		}
+
+		// Older orders did not store the method used to create their invoice.
+		$invoice = $this->fetch_invoice_details($invoice_id);
+		if (empty($invoice['ok'])) {
+			return null;
+		}
+
+		return (int) ($invoice['raw']['data']['paymentMethod']['identifier'] ?? 0) === $method;
+	}
+
+	private function is_order_invoice($order, $invoice_id)
+	{
+		return $invoice_id !== '' && (
+			$invoice_id === trim((string) $order->get_meta(PAYDO_INVITATE_RESPONSE))
+			|| $order->meta_exists($this->invoice_method_key($invoice_id))
+		);
 	}
 
 	/**
@@ -330,9 +366,15 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 			return '<p>' . esc_html__('Invalid payment method for this order.', 'paydo-woocommerce') . '</p>';
 		}
 
-		$invoice_id = (string) $order->get_meta(PAYDO_INVITATE_RESPONSE);
+		$previous_invoice_id = trim((string) $order->get_meta(PAYDO_INVITATE_RESPONSE));
+		$method = $this->selected_invoice_method($order);
+		$matches = $previous_invoice_id === '' ? false : $this->invoice_uses_method($order, $previous_invoice_id, $method);
+		if ($matches === null) {
+			return '<p>' . esc_html__('Could not check the previous PayDo payment. Please try again.', 'paydo-woocommerce') . '</p>';
+		}
 
-		if (!$invoice_id) {
+		$invoice_id = $matches ? $previous_invoice_id : '';
+		if ($invoice_id === '') {
 			$out_summ = number_format($order->get_total(), 4, '.', '');
 			$currency = $order->get_currency();
 			$site_url = get_site_url();
@@ -351,25 +393,8 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 			$first_name = $order->get_billing_first_name();
 			$last_name	= $order->get_billing_last_name();
 
-			$callback_base_url = site_url('/');
-
-			$result_url = add_query_arg(
-				[
-					'wc-api'		=> 'wc_paydo',
-					'paydo'		 => 'success',
-					'orderId'	 => $order_id,
-				],
-				$callback_base_url
-			);
-
-			$fail_path = add_query_arg(
-				[
-					'wc-api'		=> 'wc_paydo',
-					'paydo'		 => 'fail',
-					'orderId'	 => $order_id,
-				],
-				$callback_base_url
-			);
+			$result_url = $this->get_browser_return_url($order->get_id(), 'success');
+			$fail_path = $this->get_browser_return_url($order->get_id(), 'fail');
 
 			$arr_data = [
 				'publicKey' => $this->public_key,
@@ -392,11 +417,8 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 				'failPath'	 => $fail_path,
 			];
 
-			if ($this->methods_mode) {
-				$chosen = $order->get_meta('_paydo_method');
-				if ($chosen) {
-					$arr_data['paymentMethod'] = (int) $chosen;
-				}
+			if ($method > 0) {
+				$arr_data['paymentMethod'] = $method;
 			}
 
 			$this->log_event('info', 'invoice.create_request', [
@@ -422,6 +444,17 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 				return '<p>' . esc_html__('PayDo did not return an invoice identifier.', 'paydo-woocommerce') . '</p>';
 			}
 
+			if ($previous_invoice_id !== '' && !$order->meta_exists($this->invoice_method_key($previous_invoice_id))) {
+				// Keep the legacy invoice eligible for confirmation after replacing it.
+				$order->update_meta_data($this->invoice_method_key($previous_invoice_id), -1);
+			}
+			if ($previous_invoice_id !== '') {
+				$order->update_meta_data('_paydo_multiple_invoices', 'yes');
+				if ($order->get_meta('_paydo_pending_txid') && !$order->get_meta('_paydo_pending_invoice')) {
+					$order->update_meta_data('_paydo_pending_invoice', $previous_invoice_id);
+				}
+			}
+			$order->update_meta_data($this->invoice_method_key($invoice_id), $method);
 			$order->update_meta_data(PAYDO_INVITATE_RESPONSE, $invoice_id);
 			$order->save();
 			$this->log_event('info', 'invoice.saved_to_order', [
@@ -584,7 +617,7 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 		$stored_invoice_id = trim((string) $order->get_meta(PAYDO_INVITATE_RESPONSE));
 		$ipn_invoice_id = trim((string) ($posted_data['invoice']['id'] ?? ''));
 
-		if ($ipn_invoice_id !== '' && $stored_invoice_id !== '' && $ipn_invoice_id !== $stored_invoice_id) {
+		if ($ipn_invoice_id !== '' && $stored_invoice_id !== '' && !$this->is_order_invoice($order, $ipn_invoice_id)) {
 			$this->log_event('error', 'ipn.invoice_mismatch', [
 				'order_id' => $order->get_id(),
 				'stored_invoice_id' => $stored_invoice_id,
@@ -636,14 +669,14 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 					$order,
 					$txid,
 					1,
-					$state === 'pending' ? 'PayDo status is pending after IPN' : (string) ($res['error'] ?? 'Temporary verification error')
+					$state === 'pending' ? 'PayDo status is pending after IPN' : (string) ($res['error'] ?? 'Temporary verification error'),
+					$ipn_invoice_id
 				);
 			}
 
 			if (!empty($res['ok']) && ($res['state'] ?? '') === 'paid' && $stored_txid === '') {
 				$order->update_meta_data('_paydo_txid', $txid);
-				$order->delete_meta_data('_paydo_pending_txid');
-				$order->delete_meta_data('_paydo_verification_attempt');
+				$this->clear_payment_verification($order, $txid);
 				$order->save();
 				$this->log_event('info', 'ipn.txid_saved', ['order_id' => $order->get_id(), 'txid' => $txid]);
 			}
@@ -694,6 +727,41 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 		wp_die('WAIT', 'WAIT', 200);
 	}
 
+	private function get_browser_return_url($order_id, $request_type)
+	{
+		return add_query_arg([
+			'wc-api' => 'wc_paydo',
+			'paydo' => $request_type,
+			'orderId' => $order_id,
+			'paydoToken' => $this->get_browser_return_token($order_id, $request_type),
+		], site_url('/'));
+	}
+
+	private function get_browser_return_token($order_id, $request_type)
+	{
+		return hash_hmac('sha256', 'paydo-browser-return|' . $request_type . '|' . $order_id, wp_salt('auth'));
+	}
+
+	// Authenticate the return before loading an order or making any changes.
+	private function require_browser_return_token(array $request_data, $request_type)
+	{
+		$order_id = $request_data['orderId'] ?? '';
+		$token = $request_data['paydoToken'] ?? '';
+		if ((!is_string($order_id) && !is_int($order_id))
+			|| !preg_match('/^[1-9][0-9]*$/D', (string) $order_id)
+			|| (string) (int) $order_id !== (string) $order_id
+			|| !is_string($token)
+			|| !hash_equals($this->get_browser_return_token($order_id, $request_type), $token)) {
+			wp_die(
+				esc_html__('Invalid payment return.', 'paydo-woocommerce'),
+				'',
+				['response' => 403]
+			);
+		}
+
+		return (int) $order_id;
+	}
+
 	/**
 	 * Process the success request (no-trust redirect).
 	 *
@@ -704,9 +772,8 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 	 */
 	private function process_success_request($posted_data)
 	{
-		$order_id = $posted_data['transaction']['order']['id'] ?? ($posted_data['orderId'] ?? null);
-		$order_id = $order_id ? absint($order_id) : 0;
-		$this->log_event('info', 'return.success_received', ['order_id' => $order_id, 'payload' => $posted_data]);
+		$order_id = $this->require_browser_return_token($posted_data, 'success');
+		$this->log_event('info', 'return.success_received', ['order_id' => $order_id]);
 
 		$order = $order_id ? wc_get_order($order_id) : null;
 		if (!$order) {
@@ -778,9 +845,8 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 	 */
 	private function process_fail_request($posted_data)
 	{
-		$order_id = $posted_data['transaction']['order']['id'] ?? ($posted_data['orderId'] ?? null);
-		$order_id = $order_id ? absint($order_id) : 0;
-		$this->log_event('warning', 'return.fail_received', ['order_id' => $order_id, 'payload' => $posted_data]);
+		$order_id = $this->require_browser_return_token($posted_data, 'fail');
+		$this->log_event('warning', 'return.fail_received', ['order_id' => $order_id]);
 
 		$order = $order_id ? wc_get_order($order_id) : null;
 		if (!$order) {
@@ -898,6 +964,21 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 		];
 	}
 
+	private function verification_invoice_key($txid)
+	{
+		return '_paydo_verification_invoice_' . hash('sha256', $txid);
+	}
+
+	private function clear_payment_verification($order, $txid)
+	{
+		$order->delete_meta_data($this->verification_invoice_key($txid));
+		if ((string) $order->get_meta('_paydo_pending_txid') === $txid) {
+			$order->delete_meta_data('_paydo_pending_txid');
+			$order->delete_meta_data('_paydo_pending_invoice');
+			$order->delete_meta_data('_paydo_verification_attempt');
+		}
+	}
+
 	/**
 	 * Schedule a server-side PayDo status verification without trusting IPN state.
 	 *
@@ -907,7 +988,7 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 	 * @param string   $reason  Diagnostic reason.
 	 * @return bool Whether the job is scheduled (or was already scheduled).
 	 */
-	private function schedule_payment_verification($order, $txid, $attempt, $reason = '')
+	private function schedule_payment_verification($order, $txid, $attempt, $reason, $invoice_id)
 	{
 		if (!$order instanceof WC_Order) {
 			return false;
@@ -936,18 +1017,7 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 			return false;
 		}
 
-		$pending_txid = trim((string) $order->get_meta('_paydo_pending_txid'));
-		if ($pending_txid !== '' && $pending_txid !== $txid) {
-			$this->log_event('error', 'verification.pending_txid_mismatch', [
-				'order_id' => $order->get_id(),
-				'pending_txid' => $pending_txid,
-				'ipn_txid' => $txid,
-			]);
-			return false;
-		}
-
-		$order->update_meta_data('_paydo_pending_txid', $txid);
-		$order->update_meta_data('_paydo_verification_attempt', $attempt);
+		$order->update_meta_data($this->verification_invoice_key($txid), $invoice_id);
 		$order->save();
 
 		$default_delays = [1 => 10, 2 => 30, 3 => 60, 4 => 120, 5 => 300, 6 => 600, 7 => 1200, 8 => 1800];
@@ -1016,8 +1086,7 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 		}
 
 		if ($order->is_paid() || $order->has_status(['processing', 'completed'])) {
-			$order->delete_meta_data('_paydo_pending_txid');
-			$order->delete_meta_data('_paydo_verification_attempt');
+			$this->clear_payment_verification($order, $txid);
 			$order->save();
 			$this->log_event('info', 'verification.retry_already_paid', [
 				'order_id' => $order->get_id(),
@@ -1026,9 +1095,8 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 			return;
 		}
 
-		if ($order->has_status(['failed', 'cancelled', 'refunded'])) {
-			$order->delete_meta_data('_paydo_pending_txid');
-			$order->delete_meta_data('_paydo_verification_attempt');
+		if ($order->has_status(['cancelled', 'refunded']) || ($order->has_status('failed') && !$order->get_meta('_paydo_multiple_invoices'))) {
+			$this->clear_payment_verification($order, $txid);
 			$order->save();
 			$this->log_event('warning', 'verification.retry_final_order_status', [
 				'order_id' => $order->get_id(),
@@ -1037,17 +1105,18 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 			return;
 		}
 
-		$pending_txid = trim((string) $order->get_meta('_paydo_pending_txid'));
-		if ($pending_txid === '' || $pending_txid !== $txid) {
-			$this->log_event('error', 'verification.retry_txid_mismatch', [
-				'order_id' => $order->get_id(),
-				'pending_txid' => $pending_txid,
-				'job_txid' => $txid,
-			]);
+		$verification_key = $this->verification_invoice_key($txid);
+		$invoice_id = (string) $order->get_meta($verification_key);
+		if ($invoice_id === '' && (string) $order->get_meta('_paydo_pending_txid') === $txid) {
+			$invoice_id = (string) $order->get_meta('_paydo_pending_invoice');
+			if ($invoice_id === '') {
+				$invoice_id = (string) $order->get_meta(PAYDO_INVITATE_RESPONSE);
+			}
+		}
+		if (!$this->is_order_invoice($order, $invoice_id)) {
 			return;
 		}
 
-		$invoice_id = trim((string) $order->get_meta(PAYDO_INVITATE_RESPONSE));
 		$verification_data = [
 			'invoice' => ['id' => $invoice_id, 'txid' => $txid],
 			'transaction' => [
@@ -1069,8 +1138,7 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 
 		if (!empty($result['ok']) && $state === 'paid') {
 			$order->update_meta_data('_paydo_txid', $txid);
-			$order->delete_meta_data('_paydo_pending_txid');
-			$order->delete_meta_data('_paydo_verification_attempt');
+			$this->clear_payment_verification($order, $txid);
 			$order->save();
 			$this->log_event('info', 'verification.retry_completed_paid', [
 				'order_id' => $order->get_id(),
@@ -1082,8 +1150,7 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 		}
 
 		if (!empty($result['ok']) && $state === 'failed') {
-			$order->delete_meta_data('_paydo_pending_txid');
-			$order->delete_meta_data('_paydo_verification_attempt');
+			$this->clear_payment_verification($order, $txid);
 			$order->save();
 			$this->log_event('warning', 'verification.retry_completed_failed', [
 				'order_id' => $order->get_id(),
@@ -1100,7 +1167,8 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 				$order,
 				$txid,
 				$attempt + 1,
-				$state === 'pending' ? 'PayDo still reports pending' : (string) ($result['error'] ?? 'Temporary verification error')
+				$state === 'pending' ? 'PayDo still reports pending' : (string) ($result['error'] ?? 'Temporary verification error'),
+				$invoice_id
 			);
 			return;
 		}
@@ -1143,20 +1211,21 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 			return ['ok' => false, 'error' => 'Invalid payment method'];
 		}
 
-		$expected_invoice_id = trim((string) $order->get_meta(PAYDO_INVITATE_RESPONSE));
 		$ipn_invoice_id = trim((string) ($posted_data['invoice']['id'] ?? ''));
 		$ipn_order_id = (string) ($posted_data['transaction']['order']['id'] ?? '');
 		$ipn_state = (int) ($posted_data['transaction']['state'] ?? 0);
 
-		if ($expected_invoice_id === '' || $ipn_invoice_id === '' || $expected_invoice_id !== $ipn_invoice_id) {
+		if (!$this->is_order_invoice($order, $ipn_invoice_id)) {
 			$this->log_event('error', 'confirmation.invoice_mismatch', [
 				'order_id' => $order->get_id(),
-				'expected_invoice_id' => $expected_invoice_id,
+				'expected_invoice_id' => (string) $order->get_meta(PAYDO_INVITATE_RESPONSE),
 				'ipn_invoice_id' => $ipn_invoice_id,
 			]);
 			$order->add_order_note(__('PayDo invoice mismatch.', 'paydo-woocommerce'));
 			return ['ok' => false, 'error' => 'Invoice mismatch'];
 		}
+
+		$expected_invoice_id = $ipn_invoice_id;
 
 		if ($ipn_order_id === '' || $ipn_order_id !== (string) $order->get_id()) {
 			$this->log_event('error', 'confirmation.order_id_mismatch', [
@@ -1346,7 +1415,7 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 		}
 
 		if ($invoice_is_failed) {
-			if (!$order->has_status('failed')) {
+			if (!$order->has_status('failed') && !$order->is_paid() && !$order->get_meta('_paydo_multiple_invoices')) {
 				$order->update_status('failed', __('PayDo transaction independently confirmed as FAILED by invoice API.', 'paydo-woocommerce'), true);
 			}
 
@@ -1469,7 +1538,7 @@ class WC_Gateway_Paydo extends WC_Payment_Gateway {
 		}
 
 		$stored_invoice_id = trim((string) $order->get_meta(PAYDO_INVITATE_RESPONSE));
-		if ($stored_invoice_id !== '' && $stored_invoice_id !== $invoice_id) {
+		if ($stored_invoice_id !== '' && !$this->is_order_invoice($order, $invoice_id)) {
 			return 'Invoice id mismatch (V2)';
 		}
 
