@@ -1,7 +1,7 @@
 ﻿=== PayDo Official ===
 Tags: credit cards, payment methods, paydo, payment gateway
-Version: 2.5.3
-Stable tag: 2.5.3
+Version: 2.5.4
+Stable tag: 2.5.4
 Requires at least: 6.3
 Tested up to: 7.1.3
 Requires PHP: 7.4
@@ -25,36 +25,39 @@ What this module does for you:
 
 == Installation ==
 
-Note: WooCommerce 8.3+ must be installed for this plugin to work.
+1. Download the installable plugin ZIP from [GitHub Releases](https://github.com/PaydoW/woocommerce-plugin/releases).
+2. In WordPress, go to **Plugins → Add New → Upload Plugin**, select the ZIP, and click **Install Now**.
+3. Activate the plugin and open **WooCommerce → Settings → Payments → PayDo**.
 
-1. Log in to your WordPress dashboard, navigate to the Plugins menu and click "Add New" button
-2. Click "Upload Plugin" button and choose release archive
-3. Click "Install Now".
-4. After plugin installed, activate the plugin in your WordPress admin area.
-5. Open the settings page for WooCommerce and click the "Payments" tab
-6. Click on the sub-item for PayDo.
-7. Configure and save your settings accordingly.
+== Configure PayDo and WooCommerce ==
 
-You can issue  **Public key**, **Secret key** after register as merchant on PayDo.com.
+1. In your PayDo merchant account, open the project for this store under **Projects → Projects List → Details**. Copy its **Public Key** and **Secret Key**.
+2. In the same PayDo project, set the payment notification (IPN) callback URL to the following, replacing example.com with your WordPress site address. The URL must be reachable by PayDo over HTTPS.
 
-Use below parameters to configure your PayDo project:
-* **Callback/IPN URL**: https://{replace-with-your-domain}/?wc-api=wc_paydo&paydo=result
+   https://example.com/?wc-api=wc_paydo&paydo=result
+
+3. In the WooCommerce PayDo settings, enter the keys in **Public Key** and **Secret Key**, select **Enable PayDo**, and save.
+
+The plugin supplies the browser return URLs when it creates an invoice. The IPN callback is where PayDo sends server-to-server payment notifications.
+
+== Choose where customers select a payment method ==
+
+* **On the PayDo payment page.** Leave **Payment methods selection** off. PayDo presents the methods available for the payment on its hosted page.
+* **In WooCommerce checkout.** In your PayDo account, create a JWT under **Settings → JWT Tokens**. Enter the **Project ID** for the same project and paste the JWT into **JWT Token**. Enable **Payment methods selection** and save. Click **Sync from PayDo**, select the methods under **Enabled PayDo methods**, then save again.
+
+Sync imports enabled methods returned by the PayDo API for the configured project. If a method appears in the PayDo account but is missing in WooCommerce after sync, verify that the Project ID matches and that the API returns the method as enabled. If the method appears in WooCommerce but is missing from checkout, check that its checkbox is selected and saved. See [PayDo payment method availability](https://docs.paydo.com/merchant-account-new/payment-method-api/get-available-payment-methods).
+
+== Verify the setup ==
+
+Place a test order using your store's checkout. Confirm that PayDo opens, that the browser returns to the store, and that WooCommerce updates the order after PayDo confirms the payment. If the order stays pending, check the project callback URL and review the PayDo entries under **WooCommerce → Status → Logs**. Enable **Debug logging** in the PayDo settings while investigating.
 
 == Support ==
 
-* [PayDo Documentation](https://paydo.com/en/documentation/common/)
+* [Open a GitHub issue](https://github.com/PaydoW/woocommerce-plugin/issues)
+* [PayDo documentation](https://docs.paydo.com/)
 * [Contact PayDo support](https://paydo.com/en/contact-us/)
 
-**TIP**: When contacting support it will help us if you provide:
-
-* WordPress and WooCommerce Version
-* Other plugins you have installed
-  * Some plugins do not play nice
-* Configuration settings for the plugin (Most merchants take screenshots)
-* Any log files that will help
-  * Web server error logs
-* Screenshots of error message if applicable.
-
+Include the plugin, WordPress, and WooCommerce versions, the expected behavior, and relevant error messages. Remove secret keys, JWTs, order keys, return tokens, and customer data from screenshots and logs before sharing them.
 
 == Changelog ==
 
@@ -136,9 +139,6 @@ Use below parameters to configure your PayDo project:
 * Fixed: Broken PayDo logo caused by treating the PNG asset as a text file
 * Security: Invoice ID, transaction ID, order ID, amount, and currency must all match before payment completion
 
-= 2.5.3 =
-* Security: Added verification for payment return requests.
-
 = 2.5.2 = (October 8, 2026)
 
 * Improved: Migrated invoice, payment-method, transaction-status, and invoice-verification requests to PayDo API v3
@@ -146,3 +146,9 @@ Use below parameters to configure your PayDo project:
 * Improved: Payment methods, including Cards International, are synchronized dynamically without hardcoded method identifiers
 * Fixed: Removed the outer highlight border and nested radio focus outline around PayDo in WooCommerce Checkout Blocks
 * Security: Failed or rejected IPN states are independently verified against PayDo transaction and invoice APIs before changing the order status
+
+= 2.5.3 =
+* Security: Added verification for payment return requests.
+
+= 2.5.4 =
+* Updated the installation and merchant setup documentation.
